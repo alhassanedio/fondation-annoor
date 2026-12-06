@@ -2,19 +2,57 @@ import { NextResponse } from 'next/server';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 
-function verifySignature(rawBody: string, signatureHeader: string | null, secret: string): boolean {
-  if (!signatureHeader) return false;
-  const cleanedSig = signatureHeader.replace(/^sha256=/i, '').trim();
-  const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
+const MAX_TIMESTAMP_AGE_SECONDS = 300;
 
-  try {
-    const a = Buffer.from(cleanedSig, 'hex');
-    const b = Buffer.from(expected, 'hex');
-    if (a.length !== b.length) return false;
-    return timingSafeEqual(a, b);
-  } catch {
-    return false;
+function isTimestampFresh(timestampHeader: string | null): boolean {
+  if (!timestampHeader) return true;
+  const trimmed = timestampHeader.trim();
+  const numeric = Number(trimmed);
+  let tsMs: number;
+
+  if (!Number.isNaN(numeric) && numeric > 0) {
+    // Supporte secondes ou millisecondes
+    tsMs = numeric > 1e12 ? numeric : numeric * 1000;
+  } else {
+    const parsed = Date.parse(trimmed);
+    if (Number.isNaN(parsed)) return false;
+    tsMs = parsed;
   }
+
+  const ageSeconds = Math.abs(Date.now() - tsMs) / 1000;
+  return ageSeconds <= MAX_TIMESTAMP_AGE_SECONDS;
+}
+
+function verifySignature(
+  rawBody: string,
+  signatureHeader: string | null,
+  timestampHeader: string | null,
+  secret: string
+): boolean {
+  if (!signatureHeader) return false;
+  if (!isTimestampFresh(timestampHeader)) return false;
+
+  const cleanedSig = signatureHeader.replace(/^sha256=/i, '').trim();
+  const payloadToSign = timestampHeader ? `${timestampHeader.trim()}.${rawBody}` : rawBody;
+
+  const expectedHex = createHmac('sha256', secret).update(payloadToSign).digest('hex');
+  const expectedBase64 = createHmac('sha256', secret).update(payloadToSign).digest('base64');
+
+  const candidates = [expectedHex, expectedBase64];
+
+  for (const expected of candidates) {
+    try {
+      const a = Buffer.from(cleanedSig);
+      const b = Buffer.from(expected);
+      if (a.length === b.length && timingSafeEqual(a, b)) {
+        return true;
+      }
+    } catch {
+      // Essaie le format suivant
+    }
+  }
+
+  return false;
 }
 
 export async function POST(req: Request) {
@@ -24,11 +62,15 @@ export async function POST(req: Request) {
 
     if (webhookSecret) {
       const sig =
-        req.headers.get('x-saspay-signature') ||
         req.headers.get('x-webhook-signature') ||
+        req.headers.get('x-saspay-signature') ||
         req.headers.get('signature');
+      const timestamp =
+        req.headers.get('x-webhook-timestamp') ||
+        req.headers.get('x-saspay-timestamp') ||
+        req.headers.get('timestamp');
 
-      if (sig && !verifySignature(rawBody, sig, webhookSecret)) {
+      if (!verifySignature(rawBody, sig, timestamp, webhookSecret)) {
         return NextResponse.json({ error: 'Signature invalide.' }, { status: 401 });
       }
     }
