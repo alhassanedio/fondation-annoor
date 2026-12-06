@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 
 const SASPAY_BASE_URL = 'https://api.saspay.me/api/v1';
+const DEFAULT_APP_URL = 'https://fondation-annoor.vercel.app';
 
 const VALID_CI_NETWORKS = new Set(['moov_ci', 'mtn_ci', 'orange_ci', 'wave_ci']);
 
@@ -50,6 +51,23 @@ function splitName(fullName: string): { first_name: string; last_name: string } 
     first_name: parts[0],
     last_name: parts.slice(1).join(' '),
   };
+}
+
+function resolveCleanAppUrl(): string {
+  const raw = (process.env.NEXT_PUBLIC_APP_URL || '').trim();
+  if (!raw) return DEFAULT_APP_URL;
+
+  const mdMatch = raw.match(/\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/);
+  const urlMatch = mdMatch ? [mdMatch[1]] : raw.match(/https?:\/\/[^\s\]()"\']+/g);
+
+  if (!urlMatch || urlMatch.length === 0) return DEFAULT_APP_URL;
+
+  const candidate = urlMatch[urlMatch.length - 1].replace(/\/+$/, '');
+  if (!candidate || candidate.includes('localhost') || candidate.includes('127.0.0.1')) {
+    return DEFAULT_APP_URL;
+  }
+
+  return candidate;
 }
 
 export async function POST(req: Request) {
@@ -132,13 +150,7 @@ export async function POST(req: Request) {
     }
 
     const { first_name, last_name } = splitName(resolvedDonorName);
-    const rawAppUrl = (process.env.NEXT_PUBLIC_APP_URL || '').trim();
-    const markdownMatch = rawAppUrl.match(/\((https?:\/\/[^)\s]+)\)/);
-    const extractedUrl = markdownMatch ? markdownMatch[1] : rawAppUrl.replace(/[\[\]()]/g, '');
-    const appUrl =
-      extractedUrl && !extractedUrl.includes('localhost')
-        ? extractedUrl.replace(/\/+$/, '')
-        : 'https://fondation-annoor.vercel.app';
+    const appUrl = resolveCleanAppUrl();
 
     const softpayPayload: Record<string, unknown> = {
       amount: formattedAmount,
