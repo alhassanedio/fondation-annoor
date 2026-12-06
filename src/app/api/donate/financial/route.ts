@@ -132,10 +132,12 @@ export async function POST(req: Request) {
     }
 
     const { first_name, last_name } = splitName(resolvedDonorName);
-    const rawAppUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || '';
+    const rawAppUrl = (process.env.NEXT_PUBLIC_APP_URL || '').trim();
+    const markdownMatch = rawAppUrl.match(/\((https?:\/\/[^)\s]+)\)/);
+    const extractedUrl = markdownMatch ? markdownMatch[1] : rawAppUrl.replace(/[\[\]()]/g, '');
     const appUrl =
-      rawAppUrl && !rawAppUrl.includes('localhost')
-        ? rawAppUrl.replace(/\/$/, '')
+      extractedUrl && !extractedUrl.includes('localhost')
+        ? extractedUrl.replace(/\/+$/, '')
         : 'https://fondation-annoor.vercel.app';
 
     const softpayPayload: Record<string, unknown> = {
