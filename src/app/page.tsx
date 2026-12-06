@@ -46,6 +46,7 @@ export default function FondationAnNoorPage() {
   const [loading, setLoading] = useState(false);
   const [paymentFlowState, setPaymentFlowState] = useState<PaymentFlowState>('IDLE');
   const [pendingTxId, setPendingTxId] = useState<string | null>(null);
+  const [paymentInstructions, setPaymentInstructions] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
   // États formulaire Financier (saisie libre)
@@ -221,6 +222,7 @@ export default function FondationAnNoorPage() {
       }
 
       // Push direct sur le téléphone du donateur -> attente confirmation
+      setPaymentInstructions(typeof data.instructions === 'string' ? data.instructions : null);
       setPendingTxId(data.transaction_id || null);
       setPaymentFlowState('WAITING_PHONE');
     } catch {
@@ -593,6 +595,11 @@ export default function FondationAnNoorPage() {
                     </span>{' '}
                     a été envoyée au <span className="font-semibold">{phone}</span>.
                   </p>
+                  {paymentInstructions && (
+                    <p className="text-xs text-slate-700 bg-amber-50 border border-amber-200 rounded-xl p-3 whitespace-pre-line text-left">
+                      {paymentInstructions}
+                    </p>
+                  )}
                   {pendingTxId && (
                     <p className="text-[11px] text-slate-400">Référence : {pendingTxId}</p>
                   )}

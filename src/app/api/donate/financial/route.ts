@@ -43,6 +43,63 @@ function resolveNetworkCode(rawProvider: unknown): string {
   }
 }
 
+// Réseaux où le client DOIT être redirigé vers une page de paiement (pas de push USSD).
+const REDIRECT_NETWORKS = new Set(['wave_ci']);
+
+const URL_FIELD_CANDIDATES = [
+  'checkout_url',
+  'payment_url',
+  'redirect_url',
+  'wave_launch_url',
+  'launch_url',
+  'deeplink',
+  'deep_link',
+  'url',
+  'link',
+];
+
+// Cherche le lien de paiement où que SasPay l'ait placé dans sa réponse.
+function findPaymentUrl(root: unknown): string | undefined {
+  const objectsToScan: Record<string, any>[] = [];
+  if (root && typeof root === 'object') {
+    const r = root as Record<string, any>;
+    objectsToScan.push(r);
+    if (r.data && typeof r.data === 'object') objectsToScan.push(r.data);
+    for (const nested of ['payment', 'checkout', 'next_action', 'instructions']) {
+      if (r.data?.[nested] && typeof r.data[nested] === 'object') objectsToScan.push(r.data[nested]);
+      if (r[nested] && typeof r[nested] === 'object') objectsToScan.push(r[nested]);
+    }
+  }
+
+  for (const obj of objectsToScan) {
+    for (const field of URL_FIELD_CANDIDATES) {
+      const v = obj[field];
+      if (typeof v === 'string' && /^(https?:\/\/|wave:\/\/)/i.test(v.trim())) {
+        return v.trim();
+      }
+    }
+  }
+
+  // Dernier recours : un lien écrit dans le texte des instructions.
+  for (const obj of objectsToScan) {
+    const instr = obj.instructions;
+    if (typeof instr === 'string') {
+      const m = instr.match(/(https?:\/\/[^\s"'<>]+|wave:\/\/[^\s"'<>]+)/i);
+      if (m) return m[1];
+    }
+  }
+  return undefined;
+}
+
+function extractInstructions(root: unknown): string | null {
+  if (!root || typeof root !== 'object') return null;
+  const r = root as Record<string, any>;
+  const instr = r.data?.instructions ?? r.instructions;
+  if (typeof instr === 'string' && instr.trim()) return instr.trim();
+  if (Array.isArray(instr)) return instr.filter((x) => typeof x === 'string').join('\n') || null;
+  return null;
+}
+
 function splitName(fullName: string): { first_name: string; last_name: string } {
   const parts = fullName.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return { first_name: 'Donateur', last_name: 'An-Noor' };
@@ -234,8 +291,16 @@ export async function POST(req: Request) {
         ? (saspayJson as Record<string, any>)
         : {};
     const paymentData = rootObj?.data ?? rootObj;
-    const checkoutUrl: string | undefined = paymentData?.checkout_url;
+    const checkoutUrl = findPaymentUrl(rootObj);
+    const instructions = extractInstructions(rootObj);
     const saspayPaymentId: string | undefined = paymentData?.id;
+    const remoteStatus = String(paymentData?.status || 'PENDING').toUpperCase();
+
+    // Trace complète de la réponse SasPay (sans la clé API) pour diagnostiquer.
+    console.log(
+      'SasPay softpay response:',
+      JSON.stringify({ network: networkCode, status: saspayRes.status, saspayJson })
+    );
 
     if (saspayPaymentId) {
       await supabase
@@ -244,11 +309,51 @@ export async function POST(req: Request) {
         .eq('transaction_id', transactionId);
     }
 
+    // SasPay a refusé tout de suite malgré une réponse HTTP OK.
+    if (remoteStatus === 'FAILED' || remoteStatus === 'CANCELLED') {
+      await supabase
+        .from('donations')
+        .update({ status: 'FAILED' })
+        .eq('transaction_id', transactionId);
+
+      return NextResponse.json(
+        {
+          error:
+            paymentData?.message ||
+            'Le paiement a été refusé par l’opérateur. Vérifiez le numéro et réessayez.',
+        },
+        { status: 402 }
+      );
+    }
+
+    // Wave n'envoie jamais de demande sur le téléphone : sans lien, le client ne peut pas payer.
+    // On ne laisse donc pas le site afficher « validez sur votre téléphone ».
+    if (REDIRECT_NETWORKS.has(networkCode) && !checkoutUrl) {
+      console.error(
+        'SasPay: aucun lien de paiement renvoyé pour un réseau à redirection',
+        JSON.stringify({ network: networkCode, saspayJson })
+      );
+
+      await supabase
+        .from('donations')
+        .update({ status: 'FAILED' })
+        .eq('transaction_id', transactionId);
+
+      return NextResponse.json(
+        {
+          error:
+            'Le lien de paiement Wave n’a pas pu être généré. Réessayez dans un instant ou choisissez un autre moyen de paiement.',
+        },
+        { status: 502 }
+      );
+    }
+
     return NextResponse.json({
       payment_url: checkoutUrl || null,
       transaction_id: transactionId,
       payment_id: saspayPaymentId ?? null,
-      status: paymentData?.status ?? 'PENDING',
+      status: remoteStatus,
+      instructions,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Erreur serveur inattendue.';
